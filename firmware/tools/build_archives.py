@@ -15,7 +15,7 @@ def build():
         draw = ImageDraw.Draw(image)
         draw.rectangle((24, 24, 775, 455), outline=0, width=3)
         draw.text((44, 45), f'INKDESK / {title}', fill=0)
-        draw.text((44, 420), f'{page} / 5    OFFLINE DEMO', fill=0)
+        draw.text((44, 420), f'{page} / 7    OFFLINE DEMO', fill=0)
         for index in range(8):
             if page == 3:
                 y = 155 + index * 27

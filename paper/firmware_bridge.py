@@ -33,17 +33,20 @@ def frame_packet(snapshot: dict, now: int, source_at: int) -> bytes:
     if not 1704067200 <= now < 2145916800 or not 0 < source_at <= now + 5:
         raise ValueError('Invalid timestamps')
     dt = datetime.fromtimestamp(now, ZoneInfo('Asia/Shanghai'))
-    svg = render_svg(snapshot, dt).replace('E1001 / LIVE', 'E1001 / LOCAL')
+    svg = render_svg(snapshot, dt)
     png = cairosvg.svg2png(bytestring=svg.encode())
     im = Image.open(io.BytesIO(png)).convert('L').point(lambda v: 255 if v >= 150 else 0).convert('1')
     draw = ImageDraw.Draw(im)
     # Device owns clock/date and data-age footer, including during network failure.
-    draw.rectangle((296,80,519,207), fill=1)
+    draw.rectangle((294,32,505,63), fill=1)
+    draw.rectangle((294,78,505,175), fill=1)
     draw.rectangle((16,450,443,479), fill=1)
     pixels = im.tobytes()  # 1 = white, MSB first; matches Seeed_GFX 1-bit sprite.
     quotes = snapshot.get('quotes') or []
     offline = len(quotes)!=6 or any(not q.get('ok') for q in quotes)
     offline |= any(not (snapshot.get(k) or {}).get('ok') for k in ('weather','usage'))
+    if 'antigravity' in snapshot:
+        offline |= not (snapshot.get('antigravity') or {}).get('ok')
     prefix = struct.pack('<4sHHIII', b'PPR2', WIDTH, HEIGHT, now, source_at, int(offline))
     crc = zlib.crc32(pixels, zlib.crc32(prefix))
     return prefix + struct.pack('<I', crc) + pixels
@@ -64,7 +67,7 @@ def make_handler(token: str, snapshot_path: Path):
                 LOG.info('Frame request from %s: HTTP %d', self.client_address[0], code)
 
         def do_GET(self):
-            if self.path not in ('/frame', '/vehicle'):
+            if self.path not in ('/frame', '/vehicle', '/flip', '/book'):
                 self.send_error(404)
                 return
             if not hmac.compare_digest(self.headers.get('Authorization', '').encode(), ('Bearer ' + token).encode()):
@@ -77,8 +80,26 @@ def make_handler(token: str, snapshot_path: Path):
                         raise ValueError("No usable vehicle snapshot")
                     pixels = vehicle_image(state, parking, ok).tobytes()
                     now = int(time.time())
-                    source_at = observed_epoch(state['observed'], now)
-                    prefix = struct.pack('<4sHHIII', b'VEH1', WIDTH, HEIGHT, now, source_at, int(not ok))
+                    prefix = struct.pack('<4sHHIII', b'VEH1', WIDTH, HEIGHT, now, observed_epoch(state['observed'], now), int(not ok))
+                    body = prefix + struct.pack('<I', zlib.crc32(pixels, zlib.crc32(prefix))) + pixels
+                elif self.path in ('/flip', '/book'):
+                    from .art_clocks import bitmap, render_book, render_flip_clock, weather_fields
+                    from .art_content import daily_content
+                    from .common import read_json
+                    now = int(time.time())
+                    dt = datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai"))
+                    weather = weather_fields(read_json(snapshot_path, {}) or {}, now)
+                    offline = not weather[1] or "缓存" in weather[0]
+                    if self.path == '/book':
+                        content = daily_content(dt.date())
+                        offline |= not all(k in content for k in ("poem", "almanac"))
+                        svg = render_book(dt, weather, content, clock=False)
+                        magic = b'BOK1'
+                    else:
+                        svg = render_flip_clock(dt, weather, clock=False)
+                        magic = b'FLP1'
+                    pixels = bitmap(svg).tobytes()
+                    prefix = struct.pack('<4sHHIII', magic, WIDTH, HEIGHT, now, now, int(offline))
                     body = prefix + struct.pack('<I', zlib.crc32(pixels, zlib.crc32(prefix))) + pixels
                 else:
                     # Read data and mtime from the same open file across atomic replacement.

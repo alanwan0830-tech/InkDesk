@@ -11,7 +11,7 @@ import subprocess
 import time
 from PIL import Image,ImageDraw,ImageChops
 from paper.firmware_bridge import frame_packet
-from paper.render import GLYPHS
+from paper.render import clock_dots
 
 font=ROOT/'firmware/.pio/libdeps/paper_e1001/Seeed_GFX/Fonts/Font16.c'
 source=subprocess.check_output(['c++','-E','-P','-DPROGMEM=','-x','c++',str(font)],text=True)
@@ -36,15 +36,24 @@ now=int(time.time());stamp=int(snapshot_path.stat().st_mtime)
 packet=frame_packet(snapshot,now,stamp)
 def preview(epoch):
     im=Image.frombytes('1',(800,480),packet[24:]);draw=ImageDraw.Draw(im)
-    local=datetime.fromtimestamp(epoch,ZoneInfo('Asia/Shanghai'));x=298.0
-    for char in local.strftime('%H:%M'):
-        for y,row in enumerate(GLYPHS[char]):
-            for col,on in enumerate(row):
-                if on=='1':
-                    px=int(x+col*5.65+0.5);py=int(85+y*6.6+0.5)
-                    draw.rectangle((px,py,px+3,py+4),fill=0)
-        x+=(len(GLYPHS[char][0])+1)*5.65
-    text(draw,298,179,local.strftime('%d %b %Y  %a'))
+    local=datetime.fromtimestamp(epoch,ZoneInfo('Asia/Shanghai'))
+    for x,y in clock_dots(local.strftime('%H:%M')):
+        draw.rectangle((x,y,x+3,y+5),fill=0)
+    masks=(ROOT/'firmware/include/weekday_glyphs.h').read_text()
+    bits=[int(v,16) for v in re.findall(r'0x[0-9a-f]{4}',masks)]
+    def glyph(index,left):
+        for y,mask in enumerate(bits[index*20:(index+1)*20]):
+            for col in range(16):
+                if mask & (1<<(15-col)):
+                    draw.point((left+col,40+y),fill=0)
+    widths=[int(n) for n in re.search(r"DATE_ADVANCE\[\] = \{([^}]+)",masks)[1].split(",")]
+    advance=0
+    for char in local.strftime('%Y/%m/%d'):
+        index=10 if char=='/' else int(char)
+        glyph(index,294+(advance+125)//1000)
+        advance+=widths[index]
+    glyph(11,474)
+    glyph(12+(local.weekday()+1)%7,490)
     fetched=datetime.fromtimestamp(stamp,ZoneInfo('Asia/Shanghai'))
     text(draw,18,452,'DATA '+fetched.strftime('%m/%d %H:%M')+(' / CACHED' if epoch-stamp>600 else '')+(' / OFFLINE' if packet[16] else ''))
     return im

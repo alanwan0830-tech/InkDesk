@@ -54,18 +54,6 @@ class HmiClient:
         if not page_id:raise ValueError('Missing page ID')
         state.setdefault('owned_page_ids',[]).append(page_id);state['pending_page_id']=page_id;atomic_json(path,state)
         protected=list(dict.fromkeys(state.get('extra_page_ids',[])))
-        if state.get('cat_screen_enabled'):
-            cat_png=(RUNTIME/'cat-weather.png').read_bytes()
-            image=self.request('POST','/api/v1/oss/upload',{'image_data':base64.b64encode(cat_png).decode(),'file_name':'paper-cat-weather.png'})
-            url=image if isinstance(image,str) else next((image[k] for k in ['url','image_url','file_url'] if image.get(k)),None)
-            if not url or urlparse(url).scheme!='https':raise ValueError('Invalid cat upload URL')
-            cat=self.request('POST','/api/v2/user/page',{'mac_address':mac,'pages':[{'type':'img','name':'Paper / Nya Weather','data':url,'thumbnail':url,'dither':0}]})
-            cat_id=cat.get('id') or (cat.get('ids') or [None])[0]
-            if not cat_id:raise ValueError('Missing cat page ID')
-            state['owned_page_ids'].append(cat_id)
-            state['cat_page_id']=cat_id
-            atomic_json(path,state)
-            protected.append(cat_id)
         pages=[{'id':page_id,'sort':0}]+[{'id':pid,'sort':i+1} for i,pid in enumerate(protected) if pid!=page_id]
         if state.get('publish_only_when_awake'):self.require_awake(self.device(device_id))
         self.request('POST','/api/v2/user/playlist/upsert_pages',{'playlist_id':state['playlist_id'],'pages':pages})
@@ -78,7 +66,7 @@ class HmiClient:
         # Reclaim only IDs created by this service and retained in its manifest.
         # Cleanup failure never rolls back the latest good screen.
         for old_id in ([] if state.get('retain_uploaded_pages') else list(state.get('owned_page_ids',[]))[:-3]):
-            if old_id==page_id or old_id in protected or old_id in state.get('archived_page_ids',[]):continue
+            if old_id in (page_id, state.get('cat_page_id')) or old_id in protected or old_id in state.get('archived_page_ids',[]):continue
             try:
                 self.request('DELETE','/api/v2/user/page',{'id':old_id,'mac_address':mac})
                 state['owned_page_ids'].remove(old_id);atomic_json(path,state)

@@ -15,5 +15,5 @@ inline void delay(uint32_t n){fakeMillis+=n;}
 inline void pinMode(int,int){}
 inline void digitalWrite(int pin,int value){if(pin==11)fakeDC=value;}
 inline int digitalRead(int){return fakeBusy ? 0 : 1;}
-struct SerialMock{void println(const char*){}};
+struct SerialMock{void println(const char*){} void printf(const char*,...){}};
 extern SerialMock Serial;

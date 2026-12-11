@@ -1,5 +1,6 @@
 #include "navigation.h"
 #include <assert.h>
+#include <initializer_list>
 using namespace paper;
 int main() {
     const uint32_t boot=0xfffff000U;
@@ -26,7 +27,14 @@ int main() {
     nav.press(1);assert(nav.selected==2);nav.commit();
     nav.press(1);assert(nav.selected==3);nav.commit();
     nav.press(1);assert(nav.selected==4);nav.commit();
+    for (unsigned page : {FLIP_PAGE, BOOK_PAGE}) {
+        nav.press(1);assert(nav.selected==page);nav.commit();
+        assert(nav.shouldRender(false,true,false,false));
+        assert(!nav.shouldRender(true,false,false,false));
+    }
     nav.press(1);assert(nav.selected==0);nav.commit();
+    nav.press(-1);assert(nav.selected==BOOK_PAGE);nav.commit();
+    nav.press(-1);assert(nav.selected==FLIP_PAGE);nav.commit();
     nav.press(-1);assert(nav.selected==4);nav.commit();
     nav.press(-1);assert(nav.selected==3);nav.commit();
     nav.press(-1);assert(nav.selected==2);

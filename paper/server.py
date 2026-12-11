@@ -6,50 +6,51 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from . import data, codex
+from . import data, codex, antigravity
 from .common import ROOT,RUNTIME,config,atomic_json,read_json,env_value
 from .render import write_frame
 
 LOG=logging.getLogger('paper')
 def local_firmware(cfg):
     return cfg.get('device',{}).get('transport')=='local' or cfg.get('firmware_bridge',{}).get('enabled',False)
-PAGE='''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Paper 实时看板</title><style>body{background:#eeeae3;color:#171714;font:16px -apple-system,BlinkMacSystemFont,sans-serif;max-width:1080px;margin:48px auto;padding:0 24px}header{display:flex;justify-content:space-between;align-items:baseline}h1{font:600 28px Georgia;margin-bottom:8px}p{line-height:1.7}img{width:100%;max-width:800px;height:auto;border:12px solid #ddd6c9;background:white;box-shadow:0 3px 18px #0002}section{margin-top:24px;max-width:824px}.status{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.status div{border-top:2px solid #222;padding-top:12px}small{color:#5e5b54}code{background:#fff8;padding:3px 6px}a{color:inherit}pre{white-space:pre-wrap;font-size:13px;line-height:1.6}</style><header><h1>Paper / 实时看板</h1><small>InkDesk · E1001</small></header><p>本机预览每 10 秒检查更新。设备端连接状态见下方；这里显示的是实时生成的画面。</p><img id="screen" src="/dashboard.png" alt="800×480 实时墨水屏看板"><section class="status"><div><b>数据</b><p id="sources">正在读取…</p></div><div><b>Codex 通知</b><p id="events">正在读取…</p></div><div><b>设备连接</b><p id="device">正在读取…</p></div></section><section><small>行情可能延迟：Yahoo Finance；BTC/USD：Coinbase；天气：<a href="https://open-meteo.com/">Open-Meteo</a>。日期与时钟使用北京时间。Mac 必须保持运行才能采集与更新。</small></section><section><p><a href="/setup">连接 Paper 设备</a></p><details><summary>接入状态与说明</summary><pre id="details"></pre></details></section><script>async function refresh(){try{const r=await fetch('/status.json',{cache:'no-store'});const s=await r.json();document.getElementById('screen').src='/dashboard.png?v='+s.rendered_at;document.getElementById('sources').textContent=s.sources;document.getElementById('events').textContent=s.events;document.getElementById('device').textContent=s.device;document.getElementById('details').textContent=s.notes;}catch(e){document.getElementById('sources').textContent='本地服务暂未响应';}}refresh();setInterval(refresh,10000);</script></html>'''
+PAGE='''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Paper 实时看板</title><style>body{background:#eeeae3;color:#171714;font:16px -apple-system,BlinkMacSystemFont,sans-serif;max-width:1080px;margin:48px auto;padding:0 24px}header{display:flex;justify-content:space-between;align-items:baseline}h1{font:600 28px Georgia;margin-bottom:8px}p{line-height:1.7}img{width:100%;max-width:800px;height:auto;border:12px solid #ddd6c9;background:white;box-shadow:0 3px 18px #0002}section{margin-top:24px;max-width:824px}.status{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.status div{border-top:2px solid #222;padding-top:12px}small{color:#5e5b54}code{background:#fff8;padding:3px 6px}a{color:inherit}pre{white-space:pre-wrap;font-size:13px;line-height:1.6}</style><header><h1>Paper / 实时看板</h1><small>InkDesk · E1001</small></header><p>本机预览每 10 秒检查更新。设备端连接状态见下方；这里显示的是实时生成的画面。</p><img id="screen" src="/dashboard.png" alt="800×480 实时墨水屏看板"><section class="status"><div><b>数据</b><p id="sources">正在读取…</p></div><div><b>Antigravity 额度</b><p id="quota">正在读取…</p></div><div><b>设备连接</b><p id="device">正在读取…</p></div></section><section><small>行情可能延迟：Yahoo Finance；BTC/USD：Coinbase；天气：<a href="https://open-meteo.com/">Open-Meteo</a>。日期与时钟使用北京时间。Mac 必须保持运行才能采集与更新。</small></section><section><p><a href="/setup">连接 Paper 设备</a></p><details><summary>接入状态与说明</summary><pre id="details"></pre></details></section><script>async function refresh(){try{const r=await fetch('/status.json',{cache:'no-store'});const s=await r.json();document.getElementById('screen').src='/dashboard.png?v='+s.rendered_at;document.getElementById('sources').textContent=s.sources;document.getElementById('quota').textContent=s.antigravity;document.getElementById('device').textContent=s.device;document.getElementById('details').textContent=s.notes;}catch(e){document.getElementById('sources').textContent='本地服务暂未响应';}}refresh();setInterval(refresh,10000);</script></html>'''
 
 class Engine:
     def __init__(self,cfg):
-        self.cfg=cfg;self.stop=threading.Event();self.pool=ThreadPoolExecutor(max_workers=3)
-        self.snapshot={'quotes':[],'weather':{},'usage':{},'tasks':{}};self.jobs={};self.due={'quotes':0,'weather':0,'usage':0}
+        self.cfg=cfg;self.stop=threading.Event();self.pool=ThreadPoolExecutor(max_workers=4)
+        self.snapshot={'quotes':[],'weather':{},'usage':{},'antigravity':{},'tasks':{}};self.jobs={};self.due={'quotes':0,'weather':0,'usage':0,'antigravity':0}
         self.rendered_at=0;self.last_key=None;self.last_render_mono=0;self.settled=set()
         self.lock=threading.RLock();self.delivery=None;self.delivery_due=0;self.delivery_error=None;self.last_sent_hash=None;self.last_sent_attention=None
     def public_status(self):
         with self.lock:
             q=self.snapshot['quotes'];w=self.snapshot['weather'];u=self.snapshot['usage'];tasks=self.snapshot['tasks']
             key_set=bool(env_value('HMI_API_KEY'));n=sum(bool(x.get('ok')) for x in q)
-            result = {'rendered_at':self.rendered_at,'sources':f'行情 {n}/6 · 天气 '+('正常' if w.get('ok') else '等待/离线')+' · 额度 '+('正常' if u.get('ok') else '等待/离线'),
+            result = {'rendered_at':self.rendered_at,'sources':f'行情 {n}/6 · 天气 '+('正常' if w.get('ok') else '等待/离线')+' · Codex 额度 '+('正常' if u.get('ok') else '等待/离线'),
+              'antigravity':'正常' if self.snapshot.get('antigravity',{}).get('ok') else '等待／离线',
               'events':'已收到真实任务事件' if tasks.get('connected') else '待启用通知钩子',
               'device':(('设备休眠中，等待联网后更新' if self.delivery_error=='DeviceNotAwake' else '上屏请求失败，稍后重试') if self.delivery_error else ('正在提交到设备' if self.delivery and not self.delivery.done() else ('已提交更新 · 以设备唤醒为准' if read_json(RUNTIME/'hmi.json',{}).get('last_sent_at') else '自动推送待首次验证'))) if key_set and self.cfg['device'].get('enabled') else ('密钥已配置 · 自动推送未启用' if key_set else '未配置设备 API 密钥'),
               'notes':'数据独立刷新：行情 5 分钟、天气 15 分钟、额度 5 分钟。画面每分钟更新。\nCodex 状态仅来自事件钩子，不读取对话正文；当前范围为 Paper 项目。\n约每 5 分钟更新，设备休眠时延后到联网后推送；待处理/完成事件优先，最短间隔 60 秒。本地预览不代表实机已刷新。\nAPI 密钥请保存在项目 .env 的 HMI_API_KEY 中；不要发到聊天。'}
             if local_firmware(self.cfg):
                 result['device']=('自研固件数据接口已开启' if self.cfg.get('firmware_bridge',{}).get('enabled') else '自研固件数据接口暂停')+' · 实机以设备日志为准'
-                result['notes']='设备本地按分钟走时，约每五分钟读取第一屏数据；断网保留缓存。不轮播。\n原厂云端推送已停用，其他页面归档保留。\nCodex 仅使用项目事件元数据，不读取对话正文。\n本机预览不代表实机已刷新。'
+                result['notes']='设备本地按分钟走时，约每五分钟读取第一屏数据；断网保留缓存。不轮播。\n原厂云端推送已停用，其他页面归档保留。\n额度按账户采集，Antigravity 分别展示 Gemini 与 Claude/GPT 共享额度。\n本机预览不代表实机已刷新。'
             return result
     def tick(self):
         mono=time.monotonic();ts=time.time()
-        jobs={'quotes':data.quotes,'weather':lambda:data.weather(self.cfg['weather']),'usage':codex.usage}
+        jobs={'quotes':data.quotes,'weather':lambda:data.weather(self.cfg['weather']),'usage':codex.usage,'antigravity':antigravity.usage}
         for name,fn in jobs.items():
             future=self.jobs.get(name)
             if future and future.done():
                 try:
                     with self.lock:self.snapshot[name]=future.result()
                 except Exception as exc:LOG.warning('%s refresh failed: %s',name,type(exc).__name__)
-                self.settled.add(name);self.jobs.pop(name);self.due[name]=mono+self.cfg['intervals'][name]
+                self.settled.add(name);self.jobs.pop(name);self.due[name]=mono+self.cfg['intervals']['usage' if name=='antigravity' else name]
             elif future is None and mono>=self.due[name]:self.jobs[name]=self.pool.submit(fn)
         with self.lock:
             self.snapshot['tasks']=codex.task_state(self.cfg['codex'],ts)
             now=datetime.fromtimestamp(ts,ZoneInfo(self.cfg['timezone']))
             # Include minute, data updates and state transitions. Debounce tool bursts.
             key=json.dumps({'minute':now.strftime('%Y%m%d%H%M'),'q':self.snapshot['quotes'],'w':self.snapshot['weather'],
-                            'u':self.snapshot['usage'],'t':self.snapshot['tasks']},sort_keys=True,ensure_ascii=False)
+                            'u':self.snapshot['usage'],'a':self.snapshot['antigravity']},sort_keys=True,ensure_ascii=False)
             if key!=self.last_key and mono-self.last_render_mono>=5:
                 write_frame(self.snapshot,now);self.rendered_at=int(ts);self.last_render_mono=mono;self.last_key=key
                 atomic_json(RUNTIME/'snapshot.json',self.snapshot)
@@ -61,7 +62,7 @@ class Engine:
             try:self.delivery.result();self.delivery_error=None
             except Exception as exc:self.delivery_error=type(exc).__name__;self.last_sent_hash=None;self.last_sent_attention=None
             self.delivery=None;self.delivery_due=mono+(15 if self.delivery_error=='DeviceNotAwake' else 60)
-        if len(self.settled)<3 or self.delivery or not self.cfg['device'].get('enabled') or not env_value('HMI_API_KEY'):return
+        if len(self.settled)<4 or self.delivery or not self.cfg['device'].get('enabled') or not env_value('HMI_API_KEY'):return
         if mono<self.delivery_due:return
         frame=RUNTIME/'dashboard.png'
         if not frame.exists():return
@@ -149,9 +150,9 @@ def main():
         except BlockingIOError:raise SystemExit('Paper service is already running')
     engine=Engine(cfg)
     if args.once or args.deploy_once:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            fq=pool.submit(data.quotes);fw=pool.submit(data.weather,cfg['weather']);fu=pool.submit(codex.usage)
-            engine.snapshot.update(quotes=fq.result(),weather=fw.result(),usage=fu.result(),tasks=codex.task_state(cfg['codex']))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            fq=pool.submit(data.quotes);fw=pool.submit(data.weather,cfg['weather']);fu=pool.submit(codex.usage);fa=pool.submit(antigravity.usage)
+            engine.snapshot.update(quotes=fq.result(),weather=fw.result(),usage=fu.result(),antigravity=fa.result(),tasks=codex.task_state(cfg['codex']))
         now=datetime.now(ZoneInfo(cfg['timezone']));png=write_frame(engine.snapshot,now)
         engine.rendered_at=int(time.time());atomic_json(RUNTIME/'snapshot.json',engine.snapshot);atomic_json(RUNTIME/'status.json',engine.public_status())
         print(json.dumps(engine.public_status(),ensure_ascii=False))

@@ -44,7 +44,7 @@ def test_forecast_crosses_midnight_and_is_future_only():
 
 def test_no_data_renders_without_demo_prices_or_usage():
     svg=render_svg({},datetime(2026,11,8,tzinfo=ZoneInfo('Asia/Shanghai')))
-    assert '任务通知未连接' in svg and '暂无数据' in svg
+    assert '任务通知未连接' not in svg and 'Antigravity' in svg and '暂无数据' in svg
     assert '73,635' not in svg and '21%' not in svg
     for digit in '0123456789':assert len(GLYPHS[digit])==12
 
@@ -126,13 +126,12 @@ def test_hmi_photo_survives_repeated_dashboard_refresh(tmp_path,monkeypatch):
     assert not any(method=='DELETE' and body['id']==900 for method,_,body in calls)
     assert json.loads((tmp_path/'hmi.json').read_text())['extra_page_ids']==[900]
 
-def test_live_cat_fourth_page_keeps_photos(tmp_path,monkeypatch):
+def test_retired_cat_setting_keeps_original_archives(tmp_path,monkeypatch):
     from paper import hmi
     monkeypatch.setattr(hmi,'RUNTIME',tmp_path)
     state={'owner':'paper-dashboard','device_id':1,'playlist_id':20,
-           'extra_page_ids':[900,901],'owned_page_ids':[100,101,102], 'cat_screen_enabled':True}
+           'extra_page_ids':[900,901],'owned_page_ids':[99,100,101,102], 'cat_page_id':99, 'cat_screen_enabled':True}
     (tmp_path/'hmi.json').write_text(json.dumps(state))
-    (tmp_path/'cat-weather.png').write_bytes(b'cat')
     client=object.__new__(hmi.HmiClient);calls=[];ids=iter([103,104,105,106])
     def request(method,path,body=None):
         calls.append((method,path,body))
@@ -144,8 +143,9 @@ def test_live_cat_fourth_page_keeps_photos(tmp_path,monkeypatch):
     client.request=request
     client.deploy_once(b'png',1);client.deploy_once(b'new',1)
     pages=[body['pages'] for _,path,body in calls if path.endswith('/upsert_pages')]
-    assert pages[-1]==[{'id':105,'sort':0},{'id':900,'sort':1},{'id':901,'sort':2},{'id':106,'sort':3}]
-    assert not any(method=='DELETE' and body['id'] in [900,901,105,106] for method,_,body in calls)
+    assert pages[-1]==[{'id':104,'sort':0},{'id':900,'sort':1},{'id':901,'sort':2}]
+    assert sum(path.endswith('/oss/upload') for _,path,_ in calls)==2
+    assert not any(method=='DELETE' and body['id'] in [99,900,901,104] for method,_,body in calls)
 
 def test_single_page_preserves_archived_screens(tmp_path,monkeypatch):
     from paper import hmi
@@ -188,3 +188,17 @@ def test_awake_report_gate(monkeypatch):
     from paper import hmi
     monkeypatch.setattr(hmi.time,'time',lambda:100)
     object.__new__(hmi.HmiClient).require_awake({'online_status':1,'last_seen':99000})
+
+
+def test_dashboard_font_without_optional_install(tmp_path, monkeypatch):
+    from paper import render
+    monkeypatch.setattr(render.sys, 'platform', 'darwin')
+    monkeypatch.setattr(render, 'ROOT', tmp_path)
+    monkeypatch.setenv('HOME', str(tmp_path))
+    render.load_dashboard_font.cache_clear()
+    try:
+        assert render.load_dashboard_font() == 'PingFang SC'
+        svg = render.render_svg({}, datetime(2026, 12, 11))
+        assert 'font-family="PingFang SC"' in svg and 'MiSans' not in svg
+    finally:
+        render.load_dashboard_font.cache_clear()

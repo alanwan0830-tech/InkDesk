@@ -53,18 +53,32 @@ void PaperPanel::pixels(uint8_t c,const uint8_t* image,paper::Rect r) {
     command(c);
     for(int y=r.y;y<r.y+r.h;++y)bytes(image+y*paper::STRIDE+r.x/8,r.w/8);
 }
-bool PaperPanel::refresh(const uint8_t* oldImage,const uint8_t* newImage,paper::Rect r,bool full) {
-    if(!paper::validRect(r))return false;
+bool PaperPanel::updateWindow(const uint8_t* before,const uint8_t* after,paper::Rect r) {
+    command(0x91);command(0x90);
+    uint8_t window[9];paper::windowBytes(r,window);bytes(window,9);
+    pixels(0x10,before,r);pixels(0x13,after,r);
+    command(0x12);delay(1);
+    if (!ready()) return false;
+    command(0x92);
+    return true;
+}
+
+bool PaperPanel::refresh(const uint8_t* oldImage,const uint8_t* newImage,paper::Rect r,bool full,
+                         const uint8_t* intermediate) {
+    if (!paper::validRect(r) || (full && intermediate)) return false;
     spi.beginTransaction(SPISettings(10000000,MSBFIRST,SPI_MODE0));
     bool ok=wake(!full);
     if(ok) {
         command(0x50);data(0xa9);data(7);
-        command(0x91);command(0x90);
-        uint8_t window[9];paper::windowBytes(r,window);bytes(window,9);
-        pixels(0x10,oldImage,r);pixels(0x13,newImage,r);
-        command(0x12);delay(1);ok=ready();
+        if (intermediate) {
+            const uint32_t started=millis();
+            ok=updateWindow(oldImage,intermediate,r);
+            const uint32_t folded=millis();
+            if (ok) ok=updateWindow(intermediate,newImage,r);
+            if (ok) Serial.printf("Flip motion x=%d y=%d w=%d h=%d fold_ms=%lu land_ms=%lu\n",
+                r.x,r.y,r.w,r.h,(unsigned long)(folded-started),(unsigned long)(millis()-folded));
+        } else ok=updateWindow(oldImage,newImage,r);
         if(ok) {
-            command(0x92);
             command(0x50);data(0xf7);command(0x02);ok=ready();
         }
         if(ok){command(0x07);data(0xa5);}

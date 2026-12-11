@@ -1,12 +1,13 @@
 from __future__ import annotations
-import io, math, os, tempfile
+import ctypes, io, math, os, sys, tempfile
+from functools import lru_cache
 from datetime import datetime
 from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import cairosvg
 from PIL import Image
-from .common import RUNTIME
+from .common import ROOT, RUNTIME
 from .data import forecast_hours, number
 
 # Square dots with double-dot strokes, as approved on the physical device.
@@ -23,10 +24,42 @@ GLYPHS={
 '9':['01111110','11111111','11000011','11000011','11000011','11111111','01111111','00000011','00000011','00000011','11111111','01111110'],
 ':':['00','00','11','11','00','00','00','00','11','11','00','00']}
 
+DASHBOARD_FONT = 'MiSans VF'
+
+@lru_cache(maxsize=1)
+def load_dashboard_font():
+    """Register the private font for Quartz, including headless launchd processes."""
+    if sys.platform != 'darwin':
+        return 'sans-serif'
+    candidates = (ROOT/'runtime/fonts/MiSansVF.ttf', Path.home()/'Library/Fonts/MiSansVF.ttf')
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None:
+        return 'PingFang SC'
+    cf = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+    ct = ctypes.CDLL('/System/Library/Frameworks/CoreText.framework/CoreText')
+    cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]
+    cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+    ct.CTFontManagerRegisterFontsForURL.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+    ct.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
+    filename = os.fsencode(path)
+    url = cf.CFURLCreateFromFileSystemRepresentation(None, filename, len(filename), False)
+    if url:
+        try:
+            ct.CTFontManagerRegisterFontsForURL(url, 1, None)
+        finally:
+            cf.CFRelease(url)
+    return DASHBOARD_FONT
+
+
 class Canvas:
-    def __init__(self):self.parts=['<svg xmlns="http://www.w3.org/2000/svg" width="800" height="480" viewBox="0 0 800 480"><rect width="800" height="480" fill="white"/>']
+    def __init__(self, font=None):
+        self.font=font
+        self.parts=['<svg xmlns="http://www.w3.org/2000/svg" width="800" height="480" viewBox="0 0 800 480"><rect width="800" height="480" fill="white"/>']
     def text(self,x,y,value,size=14,anchor='start',color='black'):
-        font='PingFang SC' if any(ord(c)>0x4e00 for c in str(value)) else ('Helvetica' if size<=15 else 'Courier New')
+        font=self.font or ('PingFang SC' if any(ord(c)>0x4e00 for c in str(value)) else ('Helvetica' if size<=15 else 'Courier New'))
         self.parts.append(f'<text x="{x}" y="{y}" font-family="{font}" font-size="{size}" font-weight="700" text-anchor="{anchor}" fill="{color}">{escape(str(value))}</text>')
     def rect(self,x,y,w,h,fill='black',stroke='none'):
         self.parts.append(f'<rect x="{x}" y="{y}" width="{max(0,w)}" height="{max(0,h)}" fill="{fill}" stroke="{stroke}"/>')
@@ -67,90 +100,132 @@ def weather_label(code):
 def reset_label(epoch,now):
     if not number(epoch):return '重置时间暂无'
     delta=int(epoch-now.timestamp())
-    if delta<=0:return '已到重置时间 · 待更新'
+    if delta<=0:return '重置待更新'
     days=delta//86400;hours=delta//3600%24;mins=delta//60%60
-    return f'{days}天{hours}小时后重置' if days else (f'{hours}小时{mins}分后重置' if hours else f'{max(1,mins)}分钟后重置')
+    return f'{days}天{hours}小时后重置' if days else (f'{hours}时{mins}分后重置' if hours else f'{max(1,mins)}分钟后重置')
+
+def dashboard_text(canvas, x, y, value, size, weight=500, anchor='start'):
+    font = canvas.font or load_dashboard_font()
+    canvas.parts.append(f'<text x="{x}" y="{y}" font-family="{font}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}">{escape(str(value))}</text>')
+
+
+def widget(canvas, x, y, width, height):
+    canvas.parts.append(f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="18" fill="white" stroke="black" stroke-width="1.5"/>')
+
+
+def draw_quota_panel(canvas, snapshot, now):
+    codex = snapshot.get('usage') or {}
+    google = snapshot.get('antigravity') or {}
+    weekly = codex.get('data') or {}
+    windows = google.get('data') or {}
+
+    def percent(value):
+        return f'{value:.0f}%' if number(value) else '--'
+
+    used = weekly.get('used')
+    groups = [
+        ('Codex', codex, {'remaining': 100-used if number(used) else None,
+                          'resets_at': weekly.get('resets_at')}, {}),
+        ('Antigravity', google, windows.get('gemini-weekly') or {}, windows.get('gemini-5h') or {}),
+        ('Claude', google, windows.get('3p-weekly') or {}, windows.get('3p-5h') or {}),
+    ]
+    for y, (name, source, week, short) in zip((72, 202, 332), groups):
+        left = week.get('remaining')
+        short_left = short.get('remaining')
+        meta = f'5H / 已用 {100-short_left:.0f}%' if number(short_left) else 'WEEK / 周剩余'
+        reset = week.get('resets_at')
+        if not number(left):
+            status = '暂无数据'
+        elif not source.get('ok'):
+            status = '缓存'
+        else:
+            status = reset_label(reset, now) if number(reset) else ''
+        dashboard_text(canvas, 552, y, name, 21, 700)
+        dashboard_text(canvas, 768, y+2, percent(left), 26, 400, 'end')
+        dashboard_text(canvas, 552, y+34, meta, 14, 400)
+        if status:
+            dashboard_text(canvas, 768, y+34, status, 14, 400, 'end')
+        bar_y = y+56
+        canvas.parts.append(f'<rect x="552" y="{bar_y}" width="216" height="16" rx="4" fill="white" stroke="black" stroke-width="1.5"/>')
+        if number(left) and left > 0:
+            width = max(1, round(210*min(100,left)/100))
+            canvas.parts.append(f'<rect x="555" y="{bar_y+3}" width="{width}" height="10" rx="2" fill="black"/>')
+
+
+def clock_dots(time_text):
+    dots = []
+    column = 0
+    for ch in time_text:
+        glyph = GLYPHS[ch]
+        for row, pattern in enumerate(glyph):
+            for col, lit in enumerate(pattern):
+                if lit == '1':
+                    dots.append((((column+col)*558+50)//100, 82+(row*765+50)//100))
+        column += len(glyph[0])+1
+    xs = [x for x, y in dots]
+    offset = (800-min(xs)-max(xs)-4)//2
+    return [(x+offset,y) for x,y in dots]
+
 
 def render_svg(snapshot,now):
-    c=Canvas();t=c.text;l=c.line;r=c.rect
-    t(18,25,'PAPER / MARKET & MOMENT',13);t(782,25,'E1001 / LIVE',13,'end');l(18,37,782,37,2)
-    l(280,52,280,432);l(532,52,532,432)
-    t(18,67,'01 / MARKETS',14)
-    def section(y,label,currency):
-        r(18,y-13,244,22);t(25,y+2,label,14,color='white');t(255,y+2,currency,14,'end','white')
-    section(96,'HONG KONG','HKD');section(226,'UNITED STATES','USD')
+    c=Canvas(load_dashboard_font());r=c.rect
+    def t(x,y,value,size,weight=400,anchor='start'):
+        dashboard_text(c,x,y,value,size,weight,anchor)
+
+    c.parts.append('<defs><pattern id="paper-dots" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="1" height="1"/></pattern></defs>')
+    r(0,0,800,448,'url(#paper-dots)')
+    for x in (16,276,536):
+        widget(c,x,16,248,426)
+    for y,market,currency in ((32,'HONG KONG','HKD'),(178,'UNITED STATES','USD')):
+        c.parts.append(f'<rect x="30" y="{y}" width="220" height="23" rx="5"/>')
+        c.text(38,y+16,market,13,color='white')
+        c.text(242,y+16,currency,13,'end','white')
     rows=snapshot.get('quotes',[])
     fallback=[('小米集团','01810'),('美团','03690'),('QQQ','NASDAQ 100'),('特斯拉','TSLA'),('拼多多','PDD'),('BTC','USD / 24H')]
-    for i,y in enumerate([132,182,262,309,356,411]):
+    for i in range(6):
+        y = 82+58*i if i<2 else 228+58*(i-2)
         q=rows[i] if i<len(rows) else {};d=q.get('data') or {};price=d.get('price');change=d.get('change')
-        t(20,y,q.get('name',fallback[i][0]),16)
-        t(260,y,(f'{price:,.0f}' if i==5 else f'{price:,.2f}') if number(price) else '--',20,'end')
+        t(32,y,q.get('name',fallback[i][0]),16,500)
+        t(248,y,(f'{price:,.0f}' if i==5 else f'{price:,.2f}') if number(price) else '--',20,400,'end')
         ticker=q.get('ticker',fallback[i][1])
         if not q.get('ok'):ticker='缓存 · '+ticker if d else '暂无数据'
-        t(20,y+19,ticker,14)
-        t(260,y+19,f'{change:+.2f}%' if number(change) else '--',14,'end')
-    for y in [158,287,334]:l(20,y,260,y)
-    l(18,387,262,387,2)
-    w=snapshot.get('weather',{});wd=w.get('data') or {};cur=wd.get('current') or {}
-    t(298,67,wd.get('name','天气'),16)
-    x=298
-    for ch in now.strftime('%H:%M'):
-        for yy,row in enumerate(GLYPHS[ch]):
-            for xx,v in enumerate(row):
-                if v=='1':r(x+xx*5.65,85+yy*6.6,4.45,5.25)
-        x+=(len(GLYPHS[ch][0])+1)*5.65
-    t(298,193,now.strftime('%d %b %Y'),16);t(514,193,['MON','TUE','WED','THU','FRI','SAT','SUN'][now.weekday()],16,'end');l(298,213,514,213)
-    code=cur.get('weather_code');c.icon(299,234,code,cur.get('is_day',1))
-    temp=cur.get('temperature_2m');t(361,280,f'{round(temp)}°' if number(temp) else '--',54);t(510,279,'C',20,'end')
-    label=weather_label(code) if number(code) else '天气暂不可用'
-    if wd and not w.get('ok'):label+=' · 缓存'
-    t(298,306,label,18)
+        t(32,y+20,ticker,15)
+        t(248,y+20,f'{change:+.2f}%' if number(change) else '--',15,400,'end')
+        if i in (0,2,3,4):
+            r(32,y+29,216,2 if i==4 else 1)
+    w=snapshot.get('weather') or {};wd=w.get('data') or {};cur=wd.get('current') or {}
+    left,right=294,506
+    t(left,55,now.strftime('%Y/%m/%d'),16,500)
+    t(right,55,'周'+'一二三四五六日'[now.weekday()],16,500,'end')
+    for x,y in clock_dots(now.strftime('%H:%M')):
+        r(x,y,4,6)
+    r(left,200,right-left,2)
+    code=cur.get('weather_code')
+    c.icon(left,233,code,cur.get('is_day',1),.82)
+    label=weather_label(code) if number(code) else '暂无天气'
+    t(348,262,label,20 if number(code) else 16,500)
+    temp=cur.get('temperature_2m')
+    t(right,272,f'{round(temp)}°' if number(temp) else '--',55,400,'end')
     humidity=cur.get('relative_humidity_2m');wind=cur.get('wind_speed_10m');direction=cur.get('wind_direction_10m')
     compass=['N','NE','E','SE','S','SW','W','NW'][int((direction+22.5)//45)%8] if number(direction) else '--'
-    t(298,331,f'RH {round(humidity)}%' if number(humidity) else 'RH --',15)
-    t(514,331,f'{compass} {round(wind)} km/h' if number(wind) else '-- km/h',15,'end');l(298,347,514,347)
-    hours=forecast_hours(wd,now) if wd else []
-    for i,x in enumerate([298,355,412,469]):
-        f=hours[i] if i<len(hours) else {};t(x,369,f.get('time','--:--'),15)
-        c.icon(x+2,379,f.get('code'),f.get('is_day',1),.62);t(x+19,430,f"{round(f['temperature'])}°" if f else '--',17,'middle')
-    # Event state is never fabricated from saved transcripts or an isolated server.
-    tasks=snapshot.get('tasks') or {};sel=tasks.get('selected') or {};state=sel.get('state','disconnected')
-    states={
-      'approval':('NEEDS APPROVAL','需要你批准','请回 Codex 查看权限请求'),
-      'input':('NEEDS YOUR INPUT','等待你的回复','请回 Codex 回答问题'),
-      'error':('TASK ERROR','任务出现异常','请回 Codex 查看错误'),
-      'running':('WORKING','Codex 正在执行','正在处理当前请求'),
-      'completed':('TURN FINISHED','本轮执行结束','结果已在 Codex 中可查看'),
-      'interrupted':('INTERRUPTED','本轮已中断','可回 Codex 继续'),
-      'idle':('READY','Codex 已就绪','等待新的请求'),
-      'stale':('STATUS STALE','状态待更新','长时间没有收到新事件'),
-      'disconnected':('NOT CONNECTED','任务通知未连接','需启用 Codex 通知钩子')}
-    heading,title,body=states.get(state,states['disconnected'])
-    t(550,67,'03 / CODEX',14);r(550,84,232,62)
-    t(562,108,heading,14,color='white');t(562,134,title,20,color='white')
-    project=sel.get('project','Paper');t(550,173,('PROJECT / '+project)[:23],15)
-    t(550,199,body,16);t(550,222,'任务摘要仅显示项目名',14)
-    l(550,240,782,240);t(550,261,'TASKS / 本项目',14)
-    t(550,289,f"{tasks.get('attention',0):02}" if tasks.get('connected') else '--',24);t(586,287,'待处理',14)
-    t(669,289,f"{tasks.get('running',0):02}" if tasks.get('connected') else '--',24);t(705,287,'进行中',14);l(550,305,782,305)
-    t(550,333,'CODEX USAGE',19)
-    usage=snapshot.get('usage',{});ud=usage.get('data') or {};used=ud.get('used')
-    t(550,359,f'WEEK / 已用 {used:g}%' if number(used) else 'WEEK / 暂无数据',17)
-    reset=reset_label(ud.get('resets_at'),now) if ud else '等待账户额度更新'
-    if ud and not usage.get('ok'):reset='缓存 · '+reset
-    t(550,382,reset,15 if len(reset)>14 else 16)
-    r(550,392,232,12,'white','black')
-    if number(used):r(551,393,230*max(0,min(100,used))/100,10)
-    l(550,414,782,414)
-    at=tasks.get('last_event_at');t(550,434,'事件 '+datetime.fromtimestamp(at,now.tzinfo).strftime('%H:%M') if at else '尚未收到任务事件',14)
-    l(18,447,782,447,2)
-    failed=any(not q.get('ok') for q in rows) or not w.get('ok') or not usage.get('ok')
+    humidity_text=f'湿度 {round(humidity)}%' if number(humidity) else '湿度 --'
+    t(left,312,humidity_text+(' · 缓存' if wd and not w.get('ok') else ''),14)
+    t(right,312,f'{compass} {round(wind)} km/h' if number(wind) else '-- km/h',14,400,'end')
+    hours=forecast_hours(wd,now) if wd.get('hourly') else []
+    for i,cx in enumerate((311,370,430,489)):
+        f=hours[i] if i<len(hours) else {}
+        x,anchor = (left,'start') if i==0 else ((right,'end') if i==3 else (cx,'middle'))
+        t(x,356,f.get('time','--:--'),13,400,anchor)
+        c.icon(cx-14,367,f.get('code'),f.get('is_day',1),.55)
+        t(cx,422,f"{round(f['temperature'])}°" if f else '--',16,400,'middle')
+    draw_quota_panel(c,snapshot,now)
+    failed=any(not q.get('ok') for q in rows) or not w.get('ok') or any(not (snapshot.get(k) or {}).get('ok') for k in ('usage','antigravity'))
     t(18,469,'更新 '+now.strftime('%H:%M')+(' · 部分数据离线' if failed else ' · 行情可能延迟'),13)
     # Expose quote date to distinguish closed-market data from a stalled refresh.
     hk=(rows[0].get('data') or {}).get('quote_at') if rows else None
     us=(rows[2].get('data') or {}).get('quote_at') if len(rows)>2 else None
     fmt=lambda v:datetime.fromtimestamp(v,ZoneInfo('Asia/Shanghai')).strftime('%m/%d') if v else '--'
-    t(782,469,f'HK {fmt(hk)} / US {fmt(us)}',13,'end')
+    t(782,469,f'HK {fmt(hk)} / US {fmt(us)}',13,500,'end')
     return c.svg()
 
 def write_frame(snapshot,now):
@@ -158,11 +233,7 @@ def write_frame(snapshot,now):
     im=Image.open(io.BytesIO(png)).convert('L').point(lambda v:255 if v>=150 else 0).convert('1',dither=Image.Dither.NONE)
     out=io.BytesIO();im.save(out,format='PNG');blob=out.getvalue()
     RUNTIME.mkdir(parents=True,exist_ok=True)
-    from .cat_weather import render_cat_weather
-    cat_svg=render_cat_weather(snapshot,now)
-    cat_im=Image.open(io.BytesIO(cairosvg.svg2png(bytestring=cat_svg.encode()))).convert('L').point(lambda v:255 if v>=150 else 0).convert('1',dither=Image.Dither.NONE)
-    cat_out=io.BytesIO();cat_im.save(cat_out,format='PNG')
-    for name,data in [('dashboard.svg',svg.encode()),('dashboard.png',blob),('cat-weather.svg',cat_svg.encode()),('cat-weather.png',cat_out.getvalue())]:
+    for name,data in [('dashboard.svg',svg.encode()),('dashboard.png',blob)]:
         fd,tmp=tempfile.mkstemp(dir=RUNTIME)
         with os.fdopen(fd,'wb') as f:f.write(data)
         os.replace(tmp,RUNTIME/name)

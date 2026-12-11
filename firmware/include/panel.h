@@ -12,7 +12,9 @@ class PaperPanel {
     void bytes(const uint8_t* data,size_t size);
     bool wake(bool partial);
     void pixels(uint8_t command,const uint8_t* image,paper::Rect r);
+    bool updateWindow(const uint8_t* before,const uint8_t* after,paper::Rect r);
 public:
     void begin();
-    bool refresh(const uint8_t* oldImage,const uint8_t* newImage,paper::Rect r,bool full);
+    bool refresh(const uint8_t* oldImage,const uint8_t* newImage,paper::Rect r,bool full,
+                 const uint8_t* intermediate=nullptr);
 };

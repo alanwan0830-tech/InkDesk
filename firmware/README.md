@@ -1,6 +1,6 @@
 # E1001 配对、构建和设备检查
 
-候选版适用目标是 reTerminal E1001（ESP32-S3、32 MiB、800×480 黑白屏）。E1002、其他分区和启用安全启动或闪存加密的设备不在支持范围内。首页后是只读车辆页，第 3 至第 5 页使用程序生成的离线演示图，左键上一页、中间键下一页、绿键回首页。
+候选版适用目标是 reTerminal E1001（ESP32-S3、32 MiB、800×480 黑白屏）。E1002、其他分区和启用安全启动或闪存加密的设备不在支持范围内。首页后是只读车辆页，第 3 至第 5 页使用程序生成的离线演示图，随后为机械翻页钟和民国书局。左键上一页、中间键下一页、绿键回首页。
 
 ## 1. 配对
 
@@ -18,10 +18,13 @@ cp -n firmware/include/secrets.example.h firmware/include/secrets.h
 
 ```sh
 .venv/bin/python firmware/tools/build_archives.py
+DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix cairo)/lib" .venv/bin/python firmware/tools/build_art_clocks.py
 uv tool run --python 3.12 --with pip --from platformio==6.1.18 pio run -d firmware
 ```
 
 应用产物在 `firmware/.pio/build/paper_e1001/firmware.bin`。产物含 Wi-Fi 和配对凭证，请留在本机。PlatformIO 通用上传与擦除被禁用。
+
+艺术时钟图层由本机字体生成。设备访问认证接口 `/flip`、`/book` 获取底图，本地叠加 24 小时时间。首次进入、跨日和停留满五分钟时会请求底图。离线时可继续走时；书局只沿用当天已经取得的内容。
 
 ## 3. 备份与只读预检
 
@@ -45,4 +48,4 @@ uv run --python 3.12 --with esptool==5.1.0 integrations/flash-reviewed-firmware.
 .venv/bin/python integrations/monitor-firmware.py --port "$PORT" --seconds 330
 ```
 
-设备日志依次应出现 `Wi-Fi connected`、`First-screen data accepted` 和 `Frame committed`。还需目视核对首页、翻页及归档页静止。断网时应显示缓存并继续走时。电池续航和长时残影尚未完成验收。
+设备日志依次应出现 `Wi-Fi connected`、`First-screen data accepted` 和 `Frame committed`。核对首页、手动翻页及归档页静止。进入机械钟后观察连续两分钟是否只翻右侧，在书局页核对当天诗文、落款和宜忌，再观察左下角的分钟局刷。断网时应显示缓存并继续走时。电池续航和长时残影尚未完成验收。

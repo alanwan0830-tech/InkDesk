@@ -1,8 +1,9 @@
 #pragma once
 #include <stdint.h>
+#include "art_clock.h"
 
 namespace paper {
-constexpr unsigned PAGE_COUNT=5;
+constexpr unsigned PAGE_COUNT=BOOK_PAGE+1;
 constexpr int PREVIOUS_BUTTON=5, NEXT_BUTTON=4, HOME_BUTTON=3;
 
 // One event per stable press, including across millis() wrap. Boot-held keys
@@ -43,7 +44,8 @@ struct Navigation {
     }
     bool switching() const { return selected!=displayed; }
     bool shouldRender(bool dataChanged,bool minuteChanged,bool fullDue,bool failed) const {
-        return switching() || failed || (selected==0 && (dataChanged || minuteChanged || fullDue));
+        return switching() || failed || (selected==0 && dataChanged) ||
+               ((selected==0 || isArtPage(selected)) && (minuteChanged || fullDue));
     }
     void commit() { displayed=selected; }
 };

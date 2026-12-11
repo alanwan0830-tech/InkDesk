@@ -40,8 +40,9 @@ def test_host_packet_accepted_by_actual_firmware_parser(core,tmp_path):
     assert zlib.crc32(packet[24:],zlib.crc32(packet[:20]))==struct.unpack_from('<I',packet,20)[0]
     # The device owns the clock: changing time must not paint server clock digits.
     bitmap=packet[24:]
-    for y in range(80,208):
-        assert bitmap[y*100+37:y*100+65]==b'\xff'*28
+    for y in (*range(32,64), *range(78,176)):
+        assert all(bitmap[y*100+x//8] & (128>>(x%8)) for x in range(294,506))
+    assert bitmap[200*100+37:200*100+63] == bytes(26)  # Divider survives the device overlay.
     f=tmp_path/'frame.bin';f.write_bytes(packet)
     subprocess.run([str(core),str(f)],check=True)
     for corrupt in [packet[:-1],packet+b'X',b'FAIL'+packet[4:],packet[:8]+b'\x00'*4+packet[12:],

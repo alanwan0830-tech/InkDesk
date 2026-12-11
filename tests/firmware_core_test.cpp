@@ -1,4 +1,6 @@
 #include "paper_core.h"
+#include "clock_glyphs.h"
+#include <cstdio>
 #include <assert.h>
 #include <fstream>
 #include <iterator>
@@ -11,6 +13,17 @@ int main(int argc, char** argv) {
         return validPacket(bytes.data(),bytes.size()) ? 0 : 2;
     }
     std::vector<uint8_t> before(IMAGE_SIZE,255), after=before;
+    for (int minute=0; minute<1440; ++minute) {
+        char reading[6];
+        std::snprintf(reading,sizeof(reading),"%02d:%02d",minute/60,minute%60);
+        int left=800, right=0;
+        drawClockDots(reading,[&](int x,int y) {
+            if (x<left) left=x;
+            if (x+4>right) right=x+4;
+            assert(y>=78 && y+6<=176);
+        });
+        assert(left>=294 && right<=506 && std::abs(left+right-800)<=1);
+    }
     LocalClock clock;
     assert(clock.now(100000000)==0); // No fabricated compile-time clock.
     clock.set(1794132000,5000000);
