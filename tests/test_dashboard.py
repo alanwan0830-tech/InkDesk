@@ -2,15 +2,61 @@ import json,time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import pytest
-from paper.codex import select_weekly,task_state
+from paper.codex import select_usage,task_state
 from paper.hook import reduce_event
 from paper.data import parse_yahoo,forecast_hours
 from paper.render import render_svg,GLYPHS,reset_label
 from paper import common
 
 def test_weekly_in_primary_and_no_fake_five_hour():
-    assert select_weekly({'rateLimitsByLimitId':{'codex':{'primary':{'windowDurationMins':10080,'usedPercent':51,'resetsAt':123}}}})['used']==51
-    with pytest.raises(ValueError):select_weekly({'rateLimits':{'primary':{'windowDurationMins':300,'usedPercent':0}}})
+    assert select_usage({'rateLimitsByLimitId':{'codex':{'primary':{'windowDurationMins':10080,'usedPercent':51,'resetsAt':123}}}})['used']==51
+    assert select_usage({'rateLimits':{'primary':{'windowDurationMins':300,'usedPercent':0}}}) == {
+        'short': {'remaining': 100, 'resets_at': None}}
+
+@pytest.mark.parametrize('reverse', [True, False])
+def test_codex_windows_by_duration(reverse):
+    windows = [{'windowDurationMins': 300, 'usedPercent': 100, 'resetsAt': 111},
+               {'windowDurationMins': 10080, 'usedPercent': 23, 'resetsAt': 222}]
+    if reverse: windows.reverse()
+    bucket = dict(zip(('primary', 'secondary'), windows))
+    data = select_usage({'rateLimitsByLimitId': {'codex': bucket}})
+    assert data == {'used': 23, 'duration_minutes': 10080, 'resets_at': 222,
+                    'short': {'remaining': 0, 'resets_at': 111}}
+
+@pytest.mark.parametrize('duration,used', [(43200, 1), (300, True), (300, -1), (10080, 101),
+                                          (300, float('nan')), (10080, None)])
+def test_invalid_limits(duration, used):
+    with pytest.raises(ValueError):
+        select_usage({'rateLimits': {'primary': {'windowDurationMins': duration, 'usedPercent': used}}})
+
+def test_codex_short_only():
+    now = datetime(2026, 12, 14, 9, tzinfo=ZoneInfo('Asia/Shanghai'))
+    data = {'short': {'remaining': 17, 'resets_at': now.timestamp()+3600}}
+    svg = render_svg({'usage': {'ok': True, 'data': data}}, now).split('Codex')[-1].split('Antigravity')[0]
+    assert '周剩余' in svg and '>--<' in svg and '17%' in svg and '10:00 重置' in svg
+    assert '暂无数据' not in svg
+
+def test_invalid_cached_reset_does_not_break_dashboard():
+    now = datetime(2026, 12, 14, 9, tzinfo=ZoneInfo('Asia/Shanghai'))
+    data = {'used': 25, 'resets_at': 1797300000000}
+    svg = render_svg({'usage': {'ok': False, 'data': data}}, now).split('Codex')[-1].split('Antigravity')[0]
+    assert '75%' in svg and '缓存' in svg and '重置时间暂无' in svg
+
+def test_other_limit_id_is_not_codex():
+    bucket = {'limitId': 'other', 'primary': {'windowDurationMins': 300, 'usedPercent': 1}}
+    with pytest.raises(ValueError):
+        select_usage({'rateLimits': bucket})
+
+def test_independent_reset_dates_across_midnight():
+    now = datetime(2026, 12, 14, 22, tzinfo=ZoneInfo('Asia/Shanghai'))
+    data = select_usage({'rateLimits': {
+        'primary': {'windowDurationMins': 300, 'usedPercent': 0, 'resetsAt': now.timestamp()+3600},
+        'secondary': {'windowDurationMins': 10080, 'usedPercent': 100, 'resetsAt': now.timestamp()+86400},
+    }})
+    svg = render_svg({'usage': {'ok': True, 'data': data}}, now).split('Codex')[-1].split('Antigravity')[0]
+    week, short = svg.split('5h 剩余')
+    assert '>0%<' in week and '12/15 22:00 重置' in week
+    assert '>100%<' in short and '23:00 重置' in short
 
 def test_change_uses_previous_session_not_range_start():
     payload={'chart':{'result':[{'meta':{'currency':'USD','regularMarketPrice':110,'regularMarketTime':1704240000,'exchangeTimezoneName':'UTC','chartPreviousClose':50},'timestamp':[1704067200,1704153600,1704240000],'indicators':{'quote':[{'close':[90,100,110]}]}}]}}

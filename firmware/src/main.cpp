@@ -35,7 +35,6 @@ struct ArtCache {
     bool failed=false;
 };
 ArtCache artCache[2];
-uint8_t* foldedLeaf=nullptr;
 uint32_t shownFlipMinute=0;
 uint8_t* vehicleImage=nullptr;
 bool haveVehicle=false, vehicleFailed=false;
@@ -329,17 +328,15 @@ void render(uint32_t now) {
         ok=panel.refresh(pixels,pixels,{0,0,WIDTH,HEIGHT},true);
         if(ok){lastFull=millis();panelSynced=true;Serial.println("Full refresh complete");}
     } else {
-        if (navigation.selected==FLIP_PAGE && foldedLeaf && shownFlipMinute && now/60==shownFlipMinute+1) {
+        if (navigation.selected==FLIP_PAGE && shownFlipMinute && now/60==shownFlipMinute+1) {
             const bool hourTurns=now/3600!=shownFlipMinute/60;
-            flipIntermediate(foldedLeaf,shown,pixels,hourTurns);
-            const Rect& first=ART_PATCHES[hourTurns ? 0 : 1];
-            const Rect& last=ART_PATCHES[1];
-            Rect span={first.x,first.y,last.x+last.w-first.x,first.h};
-            ok=panel.refresh(shown,pixels,span,false,foldedLeaf);
+            Rect upper,lower;
+            flipWindows(hourTurns,upper,lower);
+            ok=panel.refresh(shown,pixels,upper,false,&lower);
             if (ok) {
-                // The day/weather header can also change on the very same tick.
-                for (int y=span.y; y<span.y+span.h; ++y)
-                    memcpy(shown+y*STRIDE+span.x/8,pixels+y*STRIDE+span.x/8,span.w/8);
+                for (const Rect& part : {upper,lower})
+                    for (int y=part.y; y<part.y+part.h; ++y)
+                        memcpy(shown+y*STRIDE+part.x/8,pixels+y*STRIDE+part.x/8,part.w/8);
             }
         }
         const Rect* regions=REGIONS;
@@ -352,6 +349,7 @@ void render(uint32_t now) {
             const Rect& region=regions[i];
             Rect changed;
             if (dirtyBounds(shown,pixels,region,changed)) {
+                changed=directWindow(navigation.selected,region,changed);
                 ok=panel.refresh(shown,pixels,changed,false);
                 if(!ok)break;
                 Serial.printf("Partial complete x=%d y=%d w=%d h=%d\n",changed.x,changed.y,changed.w,changed.h);
@@ -371,8 +369,6 @@ void setup() {
     shown=(uint8_t*)ps_malloc(IMAGE_SIZE);
     vehicleImage=(uint8_t*)ps_malloc(IMAGE_SIZE);
     for(auto& cache:artCache) cache.pixels=(uint8_t*)ps_malloc(IMAGE_SIZE);
-    foldedLeaf=(uint8_t*)ps_malloc(IMAGE_SIZE);
-    if (!foldedLeaf) Serial.println("Flip motion buffer unavailable; direct minute refresh");
     requestWake=xSemaphoreCreateBinary();
     artRequests=xQueueCreate(1,sizeof(unsigned));
     vehicleRequests=xQueueCreate(1,sizeof(uint32_t));

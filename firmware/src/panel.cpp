@@ -64,19 +64,19 @@ bool PaperPanel::updateWindow(const uint8_t* before,const uint8_t* after,paper::
 }
 
 bool PaperPanel::refresh(const uint8_t* oldImage,const uint8_t* newImage,paper::Rect r,bool full,
-                         const uint8_t* intermediate) {
-    if (!paper::validRect(r) || (full && intermediate)) return false;
+                         const paper::Rect* lower) {
+    if (!paper::validRect(r) || (lower && (full || !paper::validRect(*lower) || lower->y<r.y+r.h))) return false;
     spi.beginTransaction(SPISettings(10000000,MSBFIRST,SPI_MODE0));
     bool ok=wake(!full);
     if(ok) {
         command(0x50);data(0xa9);data(7);
-        if (intermediate) {
+        if (lower) {
             const uint32_t started=millis();
-            ok=updateWindow(oldImage,intermediate,r);
+            ok=updateWindow(oldImage,newImage,r);
             const uint32_t folded=millis();
-            if (ok) ok=updateWindow(intermediate,newImage,r);
+            if (ok) ok=updateWindow(oldImage,newImage,*lower);
             if (ok) Serial.printf("Flip motion x=%d y=%d w=%d h=%d fold_ms=%lu land_ms=%lu\n",
-                r.x,r.y,r.w,r.h,(unsigned long)(folded-started),(unsigned long)(millis()-folded));
+                r.x,r.y,r.w,lower->y+lower->h-r.y,(unsigned long)(folded-started),(unsigned long)(millis()-folded));
         } else ok=updateWindow(oldImage,newImage,r);
         if(ok) {
             command(0x50);data(0xf7);command(0x02);ok=ready();

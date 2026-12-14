@@ -16,5 +16,5 @@ class PaperPanel {
 public:
     void begin();
     bool refresh(const uint8_t* oldImage,const uint8_t* newImage,paper::Rect r,bool full,
-                 const uint8_t* intermediate=nullptr);
+                 const paper::Rect* lower=nullptr);
 };

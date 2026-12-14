@@ -29,20 +29,18 @@ inline void stampArtTime(uint8_t* pixels, const uint8_t* atlas, unsigned page, i
         bank += ART_COUNTS[i]*bytes*r.h;
     }
 }
-// Project the new underside just past the hinge. The upper digits are already
-// revealed; below the moving free edge the previous minute is still visible.
-inline void flipIntermediate(uint8_t* middle,const uint8_t* previous,const uint8_t* next,bool hourTurns) {
-    memcpy(middle,previous,IMAGE_SIZE);
-    constexpr int hingeBottom=237, leafHeight=152, projected=44;
-    for (int card=hourTurns ? 0 : 1; card<2; ++card) {
-        const Rect box=ART_PATCHES[card];
-        const int byteX=box.x/8, bytes=box.w/8;
-        for (int y=box.y; y<hingeBottom+projected; ++y) {
-            const int sourceY=y<hingeBottom ? y : hingeBottom+(y-hingeBottom)*leafHeight/projected;
-            memcpy(middle+y*STRIDE+byteX,next+sourceY*STRIDE+byteX,bytes);
-        }
-        memset(middle+(hingeBottom+projected-1)*STRIDE+byteX+1,0xff,bytes-2);
-    }
+// Keep partial-refresh edges outside the black leaves, not at the glyph
+// atlas bounds. Split inside the white seam so each half is driven once.
+inline void flipWindows(bool hourTurns, Rect& upper, Rect& lower) {
+    const int left=hourTurns ? 40 : 408;
+    constexpr int right=768, top=64, seam=234, bottom=412;
+    upper={left,top,right-left,seam-top};
+    lower={left,seam,right-left,bottom-seam};
+}
+// A clock correction bypasses the animation. Refresh the whole affected
+// half of the face, keeping the title strip on its normal dirty bounds.
+inline Rect directWindow(unsigned page, Rect region, Rect changed) {
+    return page==FLIP_PAGE && region.y>=64 ? region : changed;
 }
 inline uint32_t beijingDay(uint32_t epoch) { return (epoch+8*3600)/86400; }
 }

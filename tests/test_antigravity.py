@@ -56,7 +56,7 @@ def test_weekly_bar_fills_only_known_remaining_quota(used):
         assert int(fills[0].get('width')) == round(210*(100-used)/100)
 
 
-def test_quota_panel_displays_five_hour_usage_and_only_weekly_reset():
+def test_quota_panel_displays_five_hour_remaining_and_its_reset():
     from datetime import datetime, timezone
     from paper.render import Canvas, draw_quota_panel
     now = datetime(2026, 12, 11, tzinfo=timezone.utc)
@@ -71,7 +71,7 @@ def test_quota_panel_displays_five_hour_usage_and_only_weekly_reset():
     canvas = Canvas()
     draw_quota_panel(canvas, sample, now)
     svg = canvas.svg()
-    assert '缓存' in svg and '5H / 已用 100%' in svg and '小时后重置' not in svg
+    assert '缓存' in svg and '5h 剩余' in svg and '>0%<' in svg and svg.count('01:00 重置') == 1
     assert all(label not in svg for label in ('OpenAI', 'Gemini', 'GPT 共享', '重置时间暂无', 'AI 周剩余额度'))
 
 

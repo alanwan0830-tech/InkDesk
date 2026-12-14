@@ -1,4 +1,5 @@
 #include "panel.h"
+#include "art_clock.h"
 #include <Arduino.h>
 #include <cassert>
 #include <algorithm>
@@ -28,16 +29,24 @@ int main() {
     assert(payload(0x90)==std::vector<uint8_t>({0,0,3,31,0,0,1,223,1}));
     assert(payload(0x10).size()==paper::IMAGE_SIZE);
     assert(payload(0x13).size()==paper::IMAGE_SIZE);
-    std::vector<uint8_t> mid(paper::IMAGE_SIZE,0x77);
+    paper::Rect upper,lower;
+    paper::flipWindows(false,upper,lower);
+    after[234*paper::STRIDE+51]=0x42;
     transport.clear();
-    assert(panel.refresh(before.data(),after.data(),{448,128,272,224},false,mid.data()));
+    assert(panel.refresh(before.data(),after.data(),upper,false,&lower));
     for(int cmd : {0x04,0x02,0x07}) assert(std::count(transport.begin(),transport.end(),cmd)==1);
     for(int cmd : {0x91,0x12,0x92}) assert(std::count(transport.begin(),transport.end(),cmd)==2);
-    assert(payload(0x13,1)==payload(0x10,2));
-    assert(payload(0x13,1).front()==0x77 && payload(0x13,2).front()==0x55);
+    assert(payload(0x90,1)==std::vector<uint8_t>({1,152,2,255,0,64,0,233,1}));
+    assert(payload(0x90,2)==std::vector<uint8_t>({1,152,2,255,0,234,1,155,1}));
+    assert(payload(0x13,1)==std::vector<uint8_t>(45*170,0x55));
+    assert(payload(0x10,2)==std::vector<uint8_t>(45*178,0xaa));
+    assert(payload(0x13,2).size()==45*178 && payload(0x13,2).front()==0x42);
+    transport.clear();
+    assert(!panel.refresh(before.data(),after.data(),lower,false,&lower));
+    assert(transport.empty());
     for(int failed : {1,2}) {
         failAtRefresh=failed;fakeBusy=false;transport.clear();
-        assert(!panel.refresh(before.data(),after.data(),{0,0,8,1},false,mid.data()));
+        assert(!panel.refresh(before.data(),after.data(),{0,0,8,1},false,&lower));
         assert(std::count(transport.begin(),transport.end(),0x12)==failed);
         assert(std::count(transport.begin(),transport.end(),0x07)==0);
     }

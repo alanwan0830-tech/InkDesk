@@ -36,16 +36,33 @@ def rpc(method, params=None, socket=None, timeout=25):
         try:p.wait(3)
         except subprocess.TimeoutExpired:p.kill();p.wait()
 
-def select_weekly(result):
-    buckets=result.get('rateLimitsByLimitId') or {}
-    bucket=buckets.get('codex') or result.get('rateLimits') or {}
-    for key in ['primary','secondary']:
-        window=bucket.get(key) or {}
-        if window.get('windowDurationMins')==10080 and isinstance(window.get('usedPercent'),(int,float)):
-            return {'used':max(0,min(100,window['usedPercent'])),'resets_at':window.get('resetsAt'),'duration_minutes':10080}
-    raise ValueError('Weekly window unavailable')
+def select_usage(result):
+    buckets = result.get('rateLimitsByLimitId') or {}
+    bucket = buckets.get('codex') or result.get('rateLimits') or {}
+    if bucket.get('limitId') not in (None, 'codex'):
+        raise ValueError('Codex limits unavailable')
+    data = {}
+    for key in ('primary', 'secondary'):
+        window = bucket.get(key)
+        if not isinstance(window, dict):
+            continue
+        duration = window.get('windowDurationMins')
+        used = window.get('usedPercent')
+        if type(used) not in (int, float) or not 0 <= used <= 100:
+            continue
+        reset = window.get('resetsAt')
+        if type(reset) not in (int, float) or not 0 < reset < 253402214400:
+            reset = None
+        if duration == 10080:
+            # Keep the weekly fields compatible with existing offline caches.
+            data.update(used=used, resets_at=reset, duration_minutes=duration)
+        elif duration == 300:
+            data['short'] = {'remaining': 100-used, 'resets_at': reset}
+    if not data:
+        raise ValueError('Codex limits unavailable')
+    return data
 
-def usage():return cached_source('codex_usage',lambda:select_weekly(rpc('account/rateLimits/read')))
+def usage():return cached_source('codex_usage',lambda:select_usage(rpc('account/rateLimits/read')))
 
 PRIORITY={'approval':0,'input':1,'error':2,'running':3,'completed':4,'interrupted':5,'idle':6,'stale':7}
 

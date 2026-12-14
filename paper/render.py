@@ -99,10 +99,13 @@ def weather_label(code):
 
 def reset_label(epoch,now):
     if not number(epoch):return '重置时间暂无'
-    delta=int(epoch-now.timestamp())
-    if delta<=0:return '重置待更新'
-    days=delta//86400;hours=delta//3600%24;mins=delta//60%60
-    return f'{days}天{hours}小时后重置' if days else (f'{hours}时{mins}分后重置' if hours else f'{max(1,mins)}分钟后重置')
+    if epoch <= now.timestamp():return '重置待更新'
+    try:
+        reset = datetime.fromtimestamp(epoch, now.tzinfo)
+    except (ValueError, OverflowError, OSError):
+        return "重置时间暂无"
+    fmt = '%H:%M' if reset.date() == now.date() else '%m/%d %H:%M'
+    return reset.strftime(fmt) + ' 重置'
 
 def dashboard_text(canvas, x, y, value, size, weight=500, anchor='start'):
     font = canvas.font or load_dashboard_font()
@@ -125,27 +128,25 @@ def draw_quota_panel(canvas, snapshot, now):
     used = weekly.get('used')
     groups = [
         ('Codex', codex, {'remaining': 100-used if number(used) else None,
-                          'resets_at': weekly.get('resets_at')}, {}),
+                          'resets_at': weekly.get('resets_at')}, weekly.get('short') or {}),
         ('Antigravity', google, windows.get('gemini-weekly') or {}, windows.get('gemini-5h') or {}),
         ('Claude', google, windows.get('3p-weekly') or {}, windows.get('3p-5h') or {}),
     ]
-    for y, (name, source, week, short) in zip((72, 202, 332), groups):
+    for y, (name, source, week, short) in zip((55, 190, 325), groups):
         left = week.get('remaining')
-        short_left = short.get('remaining')
-        meta = f'5H / 已用 {100-short_left:.0f}%' if number(short_left) else 'WEEK / 周剩余'
-        reset = week.get('resets_at')
-        if not number(left):
-            status = '暂无数据'
-        elif not source.get('ok'):
-            status = '缓存'
-        else:
-            status = reset_label(reset, now) if number(reset) else ''
         dashboard_text(canvas, 552, y, name, 21, 700)
-        dashboard_text(canvas, 768, y+2, percent(left), 26, 400, 'end')
-        dashboard_text(canvas, 552, y+34, meta, 14, 400)
-        if status:
-            dashboard_text(canvas, 768, y+34, status, 14, 400, 'end')
-        bar_y = y+56
+        if not number(left) and not number(short.get('remaining')):
+            dashboard_text(canvas, 768, y, '暂无数据', 14, 400, 'end')
+        elif not source.get('ok'):
+            dashboard_text(canvas, 768, y, '缓存', 14, 400, 'end')
+        for offset, label, window in ((29, '周剩余', week), (88, '5h 剩余', short)):
+            remaining = window.get('remaining')
+            dashboard_text(canvas, 552, y+offset, label, 15)
+            dashboard_text(canvas, 660, y+offset, percent(remaining), 17, 600, 'end')
+            reset = window.get('resets_at')
+            if number(remaining) and number(reset):
+                dashboard_text(canvas, 768, y+offset, reset_label(reset, now), 12, 400, 'end')
+        bar_y = y+39
         canvas.parts.append(f'<rect x="552" y="{bar_y}" width="216" height="16" rx="4" fill="white" stroke="black" stroke-width="1.5"/>')
         if number(left) and left > 0:
             width = max(1, round(210*min(100,left)/100))
